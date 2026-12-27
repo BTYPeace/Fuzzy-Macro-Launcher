@@ -1757,6 +1757,34 @@ static BOOL FMIsCommitHash(NSString *text) {
     [self reloadSelecting:nil];
 }
 
+// A launch agent starts the macro at login and again within a minute after it crashes, until this is turned off.
+- (void)keepRunning:(id)sender {
+    FMInstance *instance = [self selected];
+    BOOL on = [_launcher.keepAlive isOnForFolder:instance.folder];
+    NSAlert *alert = FMAlert();
+    if (on) {
+        alert.messageText = [NSString stringWithFormat:@"Stop Keeping “%@” Running?", instance.name];
+        alert.informativeText = @"Fuzzy Macro no longer starts when you log in or after it crashes. The copy the launch agent started closes now. "
+                                  "Its log stays in ~/Library/Logs/FuzzyMacro.";
+        [alert addButtonWithTitle:@"Stop Keeping It Running"];
+    } else {
+        alert.messageText = [NSString stringWithFormat:@"Keep “%@” Running?", instance.name];
+        alert.informativeText = @"Fuzzy Macro starts now, when you log in, and again within a minute after it crashes. A normal close, such as "
+                                  "Discord's /close, is not undone; the macro then starts again at your next login.\n\n"
+                                  "The copy that starts now closes any Fuzzy Macro that is already running, including one the launcher started. "
+                                  "macOS may ask again for Accessibility and Screen Recording permission the first time it starts this way.\n\n"
+                                  "Its output is saved to ~/Library/Logs/FuzzyMacro/. Turn this off again to stop it.";
+        [alert addButtonWithTitle:@"Keep It Running"];
+    }
+    [alert addButtonWithTitle:@"Cancel"];
+    if ([alert runModal] != NSAlertFirstButtonReturn) return;
+    [self work:^BOOL(FMProgress progress, NSError **error) {
+        progress(-1, on ? @"Turning Keep Running off" : @"Turning Keep Running on");
+        return on ? [self->_launcher.keepAlive turnOffForFolder:instance.folder error:error]
+                  : [self->_launcher.keepAlive turnOnForFolder:instance.folder macroPath:instance.macroPath error:error];
+    } done:nil];
+}
+
 #pragma mark - Copies, profiles and checks
 
 // A copy of the instance with its profiles and settings, to try another version beside it.
@@ -2081,7 +2109,7 @@ static BOOL FMIsCommitHash(NSString *text) {
     BOOL ready = _launcher.platform && [self selected] && _setup.hidden && !_busy;
     if (action == @selector(restoreBackup:)) return _launcher.platform && _setup.hidden && !_busy;
     if (action == @selector(openFolder:) || action == @selector(healthCheck:) || action == @selector(runHistory:) || action == @selector(schedule:) ||
-        action == @selector(copyStartLink:) || action == @selector(backUp:)) return ready;
+        action == @selector(copyStartLink:) || action == @selector(backUp:) || action == @selector(keepRunning:)) return ready;
     // The rest change the instance, so they wait for its macro to close.
     if (action == @selector(pairRemote:)) return _instances.count > 0;
     if (action == @selector(duplicate:) || action == @selector(changeVersion:) || action == @selector(updateFromCommit:) ||
@@ -2110,6 +2138,9 @@ static BOOL FMIsCommitHash(NSString *text) {
     add(@"Health Check…", @selector(healthCheck:));
     add(@"Run History…", @selector(runHistory:));
     add(@"Schedule…", @selector(schedule:));
+    NSMenuItem *keepRunning = [menu addItemWithTitle:@"Keep Running" action:@selector(keepRunning:) keyEquivalent:@""];
+    keepRunning.target = self;
+    keepRunning.state = [_launcher.keepAlive isOnForFolder:instance.folder] ? NSControlStateValueOn : NSControlStateValueOff;
 
     add(@"Copy Start Link", @selector(copyStartLink:));
     [menu addItem:[NSMenuItem separatorItem]];

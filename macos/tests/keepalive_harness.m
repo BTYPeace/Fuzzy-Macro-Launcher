@@ -1,0 +1,134 @@
+// Checks FMKeepAlive against a stand-in launchctl, so the real launchd and ~/Library/LaunchAgents are never touched.
+// keepalive_harness <launchctl> <work folder>, with HOME inside the work folder. Prints one line per check.
+#import <Foundation/Foundation.h>
+#import "../FMKeepAlive.h"
+#include <stdlib.h>
+#include <unistd.h>
+
+static int failures = 0;
+
+static void check(BOOL ok, NSString *name, NSString *detail) {
+    printf("%s %s%s%s\n", ok ? "ok" : "FAIL", name.UTF8String, ok || !detail ? "" : ": ", ok || !detail ? "" : detail.UTF8String);
+    if (!ok) failures++;
+}
+
+// The same error the launcher shows, from FMLauncher.m, which isn't linked here.
+NSError *FMError(NSString *message) {
+    return [NSError errorWithDomain:@"FuzzyMacroLauncher" code:1 userInfo:@{NSLocalizedDescriptionKey: message}];
+}
+
+static NSString *calls(NSString *work) {
+    return [NSString stringWithContentsOfFile:[work stringByAppendingPathComponent:@"calls.log"] encoding:NSUTF8StringEncoding error:nil] ?: @"";
+}
+
+static void clearCalls(NSString *work) {
+    [[NSString stringWithFormat:@""] writeToFile:[work stringByAppendingPathComponent:@"calls.log"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
+int main(int argc, const char *argv[]) {
+    @autoreleasepool {
+        if (argc != 3) return fprintf(stderr, "usage: keepalive_harness <launchctl> <work folder>\n"), 2;
+        NSString *launchctl = [NSString stringWithUTF8String:argv[1]], *work = [NSString stringWithUTF8String:argv[2]];
+        NSString *home = [work stringByAppendingPathComponent:@"home"];
+        NSString *uid = [NSString stringWithFormat:@"%u", (unsigned)getuid()];
+        FMKeepAlive *keep = [[FMKeepAlive alloc] initWithHome:home launchctl:launchctl];
+        NSFileManager *fm = [NSFileManager defaultManager];
+
+        // The job's name, from the folder's name.
+        NSString *label = [FMKeepAlive labelForFolder:@"Main"];
+        check([label isEqualToString:@"com.fuzzymacro.keepalive.Main"], @"label for a plain name", label);
+        NSCharacterSet *safe = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_"];
+        NSArray<NSString *> *odd = @[@"Fuzzy & Macro", @"Fuzzy Macro", @"日本語", @"a/b"];
+        for (NSString *folder in odd) {
+            NSString *name = [[FMKeepAlive labelForFolder:folder] substringFromIndex:@"com.fuzzymacro.keepalive.".length];
+            BOOL clean = name.length && [name rangeOfCharacterFromSet:safe.invertedSet].location == NSNotFound;
+            check(clean, [NSString stringWithFormat:@"label for “%@” is only letters, digits, - . _", folder], name);
+        }
+        // Names that differ only in characters a label can't hold still get their own label.
+        NSSet *distinct = [NSSet setWithArray:@[[FMKeepAlive labelForFolder:@"a&b"], [FMKeepAlive labelForFolder:@"a*b"], [FMKeepAlive labelForFolder:@"a?b"], [FMKeepAlive labelForFolder:@"a-b"]]];
+        check(distinct.count == 4, @"labels for names that differ only in unsafe characters are distinct", nil);
+        check([[FMKeepAlive labelForFolder:@"a&b"] isEqualToString:[FMKeepAlive labelForFolder:@"a&b"]], @"label is the same each time", nil);
+
+        // The job for an instance whose path has spaces.
+        NSString *macro = [work stringByAppendingPathComponent:@"instances/Fuzzy Macro/macro"];
+        NSDictionary *job = [FMKeepAlive jobForFolder:@"Fuzzy Macro" macroPath:macro home:home];
+        NSString *log = [home stringByAppendingPathComponent:@"Library/Logs/FuzzyMacro/keepalive-Fuzzy-Macro-dd73db.log"];
+        NSDictionary *expected = @{@"Label": [FMKeepAlive labelForFolder:@"Fuzzy Macro"],
+                                   @"ProgramArguments": @[@"/bin/bash", [macro stringByAppendingPathComponent:@"run_macro.command"]],
+                                   @"EnvironmentVariables": @{@"PATH": @"/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"},
+                                   @"RunAtLoad": @YES, @"KeepAlive": @{@"SuccessfulExit": @NO}, @"ThrottleInterval": @60,
+                                   @"StandardOutPath": log, @"StandardErrorPath": log};
+        check([job isEqual:expected], @"job for an instance path with spaces", [job description]);
+        check([[FMKeepAlive plistPathForFolder:@"Main" home:home] isEqualToString:[home stringByAppendingPathComponent:@"Library/LaunchAgents/com.fuzzymacro.keepalive.Main.plist"]], @"plist path", nil);
+        NSData *file = [NSPropertyListSerialization dataWithPropertyList:job format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
+        id read = file ? [NSPropertyListSerialization propertyListWithData:file options:0 format:nil error:nil] : nil;
+        check([read isEqual:job], @"job is a valid plist", nil);
+
+        // On: the file is written, then the earlier job is unloaded and the new one loaded, in that order.
+        check([fm createDirectoryAtPath:[macro stringByAppendingPathComponent:@"src"] withIntermediateDirectories:YES attributes:nil error:nil], @"make the macro folder", nil);
+        check([fm createFileAtPath:[macro stringByAppendingPathComponent:@"run_macro.command"] contents:nil attributes:nil], @"make run_macro.command", nil);
+        check(![keep isOnForFolder:@"Fuzzy Macro"], @"off before it is turned on", nil);
+        NSError *error = nil;
+        check([keep turnOnForFolder:@"Fuzzy Macro" macroPath:macro error:&error], @"turn on", error.localizedDescription);
+        NSString *plist = [FMKeepAlive plistPathForFolder:@"Fuzzy Macro" home:home];
+        check([keep isOnForFolder:@"Fuzzy Macro"], @"on after it is turned on", nil);
+        check([fm fileExistsAtPath:log.stringByDeletingLastPathComponent], @"log folder made", nil);
+        NSString *target = [NSString stringWithFormat:@"gui/%@/%@", uid, [FMKeepAlive labelForFolder:@"Fuzzy Macro"]];
+        NSArray *lines = [calls(work) componentsSeparatedByString:@"\n"];
+        check([lines containsObject:[NSString stringWithFormat:@"launchctl bootout %@", target]] &&
+              [lines containsObject:[NSString stringWithFormat:@"launchctl bootstrap gui/%@ %@", uid, plist]] &&
+              [lines indexOfObject:[NSString stringWithFormat:@"launchctl bootout %@", target]] < [lines indexOfObject:[NSString stringWithFormat:@"launchctl bootstrap gui/%@ %@", uid, plist]] &&
+              lines.count == 3 && [lines[2] isEqualToString:@""],
+              @"on calls bootout, then bootstrap", calls(work));
+        NSDictionary *written = [NSPropertyListSerialization propertyListWithData:[NSData dataWithContentsOfFile:plist] options:0 format:nil error:nil];
+        check([written isEqual:expected], @"the file on disk holds the job", nil);
+        // Turning it on again replaces the job the same way.
+        clearCalls(work);
+        check([keep turnOnForFolder:@"Fuzzy Macro" macroPath:macro error:&error], @"turn on again", error.localizedDescription);
+        check([calls(work) componentsSeparatedByString:@"\n"].count == 3, @"turning on again unloads and loads once more", calls(work));
+
+        // Off: the job is unloaded and its file removed. The log stays.
+        clearCalls(work);
+        check([keep turnOffForFolder:@"Fuzzy Macro" error:&error], @"turn off", error.localizedDescription);
+        check(![keep isOnForFolder:@"Fuzzy Macro"] && ![fm fileExistsAtPath:plist], @"file removed", nil);
+        check([calls(work) isEqualToString:[NSString stringWithFormat:@"launchctl bootout %@\n", target]], @"off calls bootout", calls(work));
+        check([fm fileExistsAtPath:log.stringByDeletingLastPathComponent], @"log folder stays", nil);
+        clearCalls(work);
+        check([keep turnOffForFolder:@"Fuzzy Macro" error:&error] && ![keep isOnForFolder:@"Fuzzy Macro"] && [calls(work) isEqualToString:[NSString stringWithFormat:@"launchctl bootout %@\n", target]],
+              @"turning off what is off only unloads", calls(work));
+
+        // An instance with no macro can't be kept running, and nothing is told to launchd.
+        clearCalls(work);
+        BOOL empty = [keep turnOnForFolder:@"Empty" macroPath:[work stringByAppendingPathComponent:@"instances/Empty/macro"] error:&error];
+        check(!empty && error && ![fm fileExistsAtPath:[FMKeepAlive plistPathForFolder:@"Empty" home:home]] && calls(work).length == 0,
+              @"no run_macro.command is refused before launchd is involved", error.localizedDescription);
+
+        // A file that can't be written: an error says so, and neither the job nor launchd changes.
+        NSString *locked = [FMKeepAlive plistPathForFolder:@"Locked" home:home];
+        check([keep turnOnForFolder:@"Locked" macroPath:macro error:&error], @"turn on the one to lock", error.localizedDescription);
+        NSData *before = [NSData dataWithContentsOfFile:locked];
+        clearCalls(work);
+        [fm setAttributes:@{NSFilePosixPermissions: @0555} ofItemAtPath:locked.stringByDeletingLastPathComponent error:nil];
+        [fm setAttributes:@{NSFilePosixPermissions: @0444} ofItemAtPath:locked error:nil];
+        error = nil;
+        BOOL wrote = [keep turnOnForFolder:@"Locked" macroPath:macro error:&error];
+        [fm setAttributes:@{NSFilePosixPermissions: @0755} ofItemAtPath:locked.stringByDeletingLastPathComponent error:nil];
+        check(!wrote && error && [error.localizedDescription hasPrefix:@"Could not write the launch agent"], @"an unwritable file is an error", error.localizedDescription);
+        check(calls(work).length == 0, @"an unwritable file changes nothing in launchd", calls(work));
+        check([[NSData dataWithContentsOfFile:locked] isEqual:before] && [keep isOnForFolder:@"Locked"], @"the file that could not be written is as it was", nil);
+
+        // launchd refusing to load a job that was off removes the file again, so the switch doesn't show on.
+        clearCalls(work);
+        setenv("STUB_FAIL_BOOTSTRAP", "1", 1);
+        error = nil;
+        BOOL loaded = [keep turnOnForFolder:@"Refused" macroPath:macro error:&error];
+        unsetenv("STUB_FAIL_BOOTSTRAP");
+        check(!loaded && error && [error.localizedDescription hasPrefix:@"launchd could not load"] && [error.localizedDescription containsString:@"Input/output error"],
+              @"a load launchd refuses is an error with launchd's reason", error.localizedDescription);
+        check(![fm fileExistsAtPath:[FMKeepAlive plistPathForFolder:@"Refused" home:home]] && ![keep isOnForFolder:@"Refused"], @"the refused file is removed", nil);
+        check([calls(work) containsString:[NSString stringWithFormat:@"launchctl bootout gui/%@/com.fuzzymacro.keepalive.Refused", uid]], @"a refused load still unloaded the earlier job first", calls(work));
+
+        printf("%s: %d failure%s\n", failures ? "FAILED" : "PASSED", failures, failures == 1 ? "" : "s");
+        return failures ? 1 : 0;
+    }
+}

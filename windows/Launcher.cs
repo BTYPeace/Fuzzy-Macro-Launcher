@@ -515,6 +515,8 @@ namespace FuzzyMacroLauncher
 
         public void Recycle(Instance instance)
         {
+            // An instance for a copy the user already had keeps its folder, so its task would go on starting it.
+            SetKeepsRunning(instance, false);
             RecycleFolder(instance.Path);
         }
 
@@ -603,18 +605,31 @@ namespace FuzzyMacroLauncher
 
         static bool RunSchtasks(string arguments)
         {
+            string complaint;
+            return RunSchtasks(arguments, out complaint);
+        }
+
+        // Whether schtasks took the command. complaint is what it said when it didn't.
+        static bool RunSchtasks(string arguments, out string complaint)
+        {
+            complaint = "";
             var info = new ProcessStartInfo("schtasks.exe", arguments)
             {
                 UseShellExecute = false,
                 CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
             };
             try
             {
                 using (var process = Process.Start(info))
                 {
                     if (process == null) return false;
+                    var output = process.StandardOutput.ReadToEnd() + process.StandardError.ReadToEnd();
                     process.WaitForExit();
-                    return process.ExitCode == 0;
+                    if (process.ExitCode == 0) return true;
+                    complaint = output.Trim();
+                    return false;
                 }
             }
             catch (System.ComponentModel.Win32Exception) { return false; }
@@ -624,6 +639,22 @@ namespace FuzzyMacroLauncher
         {
             return RunSchtasks("/Query /TN \"" + StartupTaskName + "\"");
         }
+
+        const string TaskSettings = "  <Settings>\r\n"
+            + "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n"
+            + "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n"
+            + "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n"
+            + "    <AllowHardTerminate>false</AllowHardTerminate>\r\n"
+            + "    <StartWhenAvailable>true</StartWhenAvailable>\r\n"
+            + "    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\r\n"
+            + "    <AllowStartOnDemand>true</AllowStartOnDemand>\r\n"
+            + "    <Enabled>true</Enabled>\r\n"
+            + "    <Hidden>false</Hidden>\r\n"
+            + "    <RunOnlyIfIdle>false</RunOnlyIfIdle>\r\n"
+            + "    <WakeToRun>false</WakeToRun>\r\n"
+            + "    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\r\n"
+            + "    <Priority>7</Priority>\r\n"
+            + "  </Settings>\r\n";
 
         static bool SetStartupTask(bool on)
         {
@@ -647,21 +678,7 @@ namespace FuzzyMacroLauncher
                 + "      <RunLevel>HighestAvailable</RunLevel>\r\n"
                 + "    </Principal>\r\n"
                 + "  </Principals>\r\n"
-                + "  <Settings>\r\n"
-                + "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n"
-                + "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n"
-                + "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n"
-                + "    <AllowHardTerminate>false</AllowHardTerminate>\r\n"
-                + "    <StartWhenAvailable>true</StartWhenAvailable>\r\n"
-                + "    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\r\n"
-                + "    <AllowStartOnDemand>true</AllowStartOnDemand>\r\n"
-                + "    <Enabled>true</Enabled>\r\n"
-                + "    <Hidden>false</Hidden>\r\n"
-                + "    <RunOnlyIfIdle>false</RunOnlyIfIdle>\r\n"
-                + "    <WakeToRun>false</WakeToRun>\r\n"
-                + "    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\r\n"
-                + "    <Priority>7</Priority>\r\n"
-                + "  </Settings>\r\n"
+                + TaskSettings
                 + "  <Actions Context=\"Author\">\r\n"
                 + "    <Exec>\r\n"
                 + "      <Command>" + exe + "</Command>\r\n"
@@ -744,6 +761,94 @@ namespace FuzzyMacroLauncher
                         catch (System.ComponentModel.Win32Exception) { }
                     }
                 }
+            }
+        }
+
+        // A scheduled task starts an instance's macro when this user signs in. Windows can't yet tell a crash
+        // from a normal close, since run_macro.bat exits 0 after the macro closes either way, so unlike the Mac
+        // the macro isn't started again after it stops with an error.
+        const string KeepRunningPrefix = "Fuzzy Macro Launcher - Keep Running - ";
+
+        // The task's name, from the instance's folder name. Two names that differ only in characters outside
+        // letters, digits, "-", "." and "_" would read the same, so a digest of the whole name is added to those.
+        public static string KeepRunningName(string folder)
+        {
+            var safe = Regex.Replace(folder, "[^A-Za-z0-9._-]", "-");
+            if (safe == folder) return KeepRunningPrefix + folder;
+            byte[] digest;
+            using (var sha = SHA256.Create()) digest = sha.ComputeHash(Encoding.UTF8.GetBytes(folder));
+            return KeepRunningPrefix + safe + "-" + digest[0].ToString("x2") + digest[1].ToString("x2") + digest[2].ToString("x2");
+        }
+
+        // Whether Windows starts the instance's macro at sign-in, which is whether its task exists.
+        public bool KeepsRunning(Instance instance)
+        {
+            return RunSchtasks("/Query /TN \"" + KeepRunningName(instance.Folder) + "\"");
+        }
+
+        // Throws a LauncherException when Windows wouldn't schedule or remove the task.
+        public void SetKeepsRunning(Instance instance, bool on)
+        {
+            var task = "/TN \"" + KeepRunningName(instance.Folder) + "\"";
+            if (!on)
+            {
+                if (!KeepsRunning(instance)) return;
+                // Ended first, since deleting a task may leave the macro it started running.
+                RunSchtasks("/End " + task);
+                if (RunSchtasks("/Delete " + task + " /F")) return;
+                throw new LauncherException("Windows couldn't remove the task that keeps “" + instance.Name + "” running. Remove it in Task Scheduler.");
+            }
+            var script = Path.Combine(instance.MacroPath, "run_macro.bat");
+            if (!File.Exists(script)) throw new LauncherException("This instance has no Fuzzy Macro installed yet. Install one before keeping it running.");
+            string complaint;
+            // The highest run level lets run_macro.bat skip its administrator prompt. Windows refuses it to a
+            // launcher that isn't running as administrator, and the script then asks at sign-in as it does when
+            // double-clicked.
+            if (CreateKeepRunningTask(task, script, instance.MacroPath, "HighestAvailable", out complaint)
+                || CreateKeepRunningTask(task, script, instance.MacroPath, "LeastAvailable", out complaint)) return;
+            throw new LauncherException("Windows couldn't schedule the task that starts “" + instance.Name + "” at sign-in. " + complaint);
+        }
+
+        static bool CreateKeepRunningTask(string task, string script, string workingFolder, string runLevel, out string complaint)
+        {
+            string user;
+            using (var identity = WindowsIdentity.GetCurrent()) user = SecurityElement.Escape(identity.Name);
+            var xml = "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n"
+                + "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n"
+                + "  <Triggers>\r\n"
+                + "    <LogonTrigger>\r\n"
+                + "      <Enabled>true</Enabled>\r\n"
+                + "      <UserId>" + user + "</UserId>\r\n"
+                + "    </LogonTrigger>\r\n"
+                + "  </Triggers>\r\n"
+                + "  <Principals>\r\n"
+                + "    <Principal id=\"Author\">\r\n"
+                + "      <UserId>" + user + "</UserId>\r\n"
+                + "      <LogonType>InteractiveToken</LogonType>\r\n"
+                + "      <RunLevel>" + runLevel + "</RunLevel>\r\n"
+                + "    </Principal>\r\n"
+                + "  </Principals>\r\n"
+                + TaskSettings
+                + "  <Actions Context=\"Author\">\r\n"
+                + "    <Exec>\r\n"
+                + "      <Command>" + SecurityElement.Escape(script) + "</Command>\r\n"
+                + "      <WorkingDirectory>" + SecurityElement.Escape(workingFolder) + "</WorkingDirectory>\r\n"
+                + "    </Exec>\r\n"
+                + "  </Actions>\r\n"
+                + "</Task>\r\n";
+            var path = Path.Combine(Path.GetTempPath(), "fuzzy-keep-running-" + Guid.NewGuid().ToString("N") + ".xml");
+            try
+            {
+                File.WriteAllText(path, xml, Encoding.Unicode);
+                return RunSchtasks("/Create " + task + " /XML \"" + path + "\" /F", out complaint);
+            }
+            catch (IOException) { complaint = "The task's settings couldn't be saved to " + Path.GetTempPath(); return false; }
+            catch (UnauthorizedAccessException) { complaint = "The task's settings couldn't be saved to " + Path.GetTempPath(); return false; }
+            finally
+            {
+                try { File.Delete(path); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
             }
         }
 

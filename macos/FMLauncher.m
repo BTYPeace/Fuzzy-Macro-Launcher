@@ -13,7 +13,7 @@ static NSString *const LauncherLatestPage = @"https://github.com/Fuzzy-Team/Fuzz
 static NSString *const LauncherDownloadURL = @"https://github.com/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/download";
 static NSString *const LauncherReleaseAPI = @"https://api.github.com/repos/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/tags/";
 
-static NSError *FMError(NSString *message) {
+NSError *FMError(NSString *message) {
     return [NSError errorWithDomain:@"FuzzyMacroLauncher" code:1 userInfo:@{NSLocalizedDescriptionKey: message}];
 }
 
@@ -386,7 +386,9 @@ static void FMMoveCommitNote(NSString *folder, NSString *macro, NSString *marker
 
 #pragma mark - Launcher
 
-@implementation FMLauncher
+@implementation FMLauncher {
+    FMKeepAlive *_keepAlive;
+}
 
 - (instancetype)init {
     if ((self = [super init])) {
@@ -632,7 +634,14 @@ static void FMSearch(NSString *root, int depth, NSMutableArray *found, NSMutable
 }
 
 - (BOOL)trashInstance:(FMInstance *)instance error:(NSError **)error {
+    // An instance for a copy the user already had keeps its folder, so its job would go on starting it.
+    if ([self.keepAlive isOnForFolder:instance.folder] && ![self.keepAlive turnOffForFolder:instance.folder error:error]) return NO;
     return [[NSFileManager defaultManager] trashItemAtURL:[NSURL fileURLWithPath:instance.path] resultingItemURL:nil error:error];
+}
+
+- (FMKeepAlive *)keepAlive {
+    if (!_keepAlive) _keepAlive = [[FMKeepAlive alloc] initWithHome:NSHomeDirectory() launchctl:@"/bin/launchctl"];
+    return _keepAlive;
 }
 
 - (NSMutableDictionary *)settings {
