@@ -260,8 +260,42 @@ static BOOL FMIsUserData(NSString *relative) {
 
 #pragma mark - Instances
 
-static NSString *FMCommitNote(FMInstance *instance) {
-    return [instance.path stringByAppendingPathComponent:@"commit.txt"];
+// The macro's own record of the commit its files came from, which its window shows after the version.
+// The macro's updater writes and removes it too, so both always read the same one.
+static NSString *FMCommitMarker(NSString *macro) {
+    return [macro stringByAppendingPathComponent:@"src/webapp/updated_commit.txt"];
+}
+
+static NSString *FMTrimmedFile(NSString *path) {
+    NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    return [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+}
+
+// A commit marker's id, or nil when the file doesn't hold one.
+static NSString *FMReadCommit(NSString *marker) {
+    NSString *text = FMTrimmedFile(marker);
+    NSCharacterSet *other = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF"].invertedSet;
+    return text.length >= 7 && text.length <= 40 && [text rangeOfCharacterFromSet:other].location == NSNotFound ? text : nil;
+}
+
+static BOOL FMWriteCommit(NSString *sha, NSString *marker, NSError **error) {
+    return [[sha substringToIndex:MIN(7, sha.length)] writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:error];
+}
+
+// Earlier launchers kept the commit in their own commit.txt, as "version id". It moves into the marker,
+// unless the macro has changed version since or has written the marker more recently.
+static void FMMoveCommitNote(NSString *folder, NSString *macro, NSString *marker) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *note = [folder stringByAppendingPathComponent:@"commit.txt"];
+    NSArray *parts = [FMTrimmedFile(note) componentsSeparatedByString:@" "];
+    NSString *version = FMTrimmedFile([macro stringByAppendingPathComponent:@"src/webapp/version.txt"]);
+    // Without the macro's files there's nothing to compare against yet.
+    if (!parts || !version) return;
+    NSDate *noted = [fm attributesOfItemAtPath:note error:nil].fileModificationDate;
+    NSDate *marked = [fm attributesOfItemAtPath:marker error:nil].fileModificationDate;
+    if (parts.count == 2 && [parts[0] isEqualToString:version] && (!marked || [marked compare:noted] == NSOrderedAscending)
+        && !FMWriteCommit(parts[1], marker, nil)) return;
+    [fm removeItemAtPath:note error:nil];
 }
 
 @implementation FMInstance {
@@ -297,13 +331,9 @@ static NSString *FMCommitNote(FMInstance *instance) {
     return text.length ? text : nil;
 }
 
-// commit.txt holds the version the commit had and its id. The macro can update itself afterwards, which
-// changes the version and makes the note stale.
 - (NSString *)commit {
-    NSString *note = [NSString stringWithContentsOfFile:FMCommitNote(self) encoding:NSUTF8StringEncoding error:nil];
-    NSArray *parts = [[note stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
-                      componentsSeparatedByString:@" "];
-    return parts.count == 2 && [parts[0] isEqualToString:self.version ?: @""] ? parts[1] : nil;
+    FMMoveCommitNote(self.path, self.macroPath, FMCommitMarker(self.macroPath));
+    return FMReadCommit(FMCommitMarker(self.macroPath));
 }
 
 - (void)save {
@@ -807,7 +837,7 @@ static NSString *FMPreviousPath(FMInstance *instance) {
     return [instance.path stringByAppendingPathComponent:@"previous"];
 }
 
-// Copies the files the instance's version shipped, not the user's, into folder/macro, with its commit note.
+// Copies the files the instance's version shipped, not the user's, into folder/macro, with its commit.
 static BOOL FMSnapshot(FMInstance *instance, NSString *folder) {
     NSFileManager *fm = [NSFileManager defaultManager];
     [fm removeItemAtPath:folder error:nil];
@@ -833,7 +863,8 @@ static BOOL FMSnapshot(FMInstance *instance, NSString *folder) {
         [fm removeItemAtPath:folder error:nil];
         return NO;
     }
-    [fm copyItemAtPath:FMCommitNote(instance) toPath:[folder stringByAppendingPathComponent:@"commit.txt"] error:nil];
+    NSString *commit = instance.commit;
+    if (commit) FMWriteCommit(commit, [folder stringByAppendingPathComponent:@"updated_commit.txt"], nil);
     return YES;
 }
 
@@ -852,9 +883,9 @@ static BOOL FMSnapshot(FMInstance *instance, NSString *folder) {
                                                    encoding:NSUTF8StringEncoding error:nil]
                          stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (!version.length) return nil;
-    NSArray *note = [[[NSString stringWithContentsOfFile:[previous stringByAppendingPathComponent:@"commit.txt"] encoding:NSUTF8StringEncoding error:nil]
-                      stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] componentsSeparatedByString:@" "];
-    NSString *commit = note.count == 2 && [note[0] isEqualToString:version] && [note[1] length] >= 7 ? note[1] : nil;
+    NSString *marker = [previous stringByAppendingPathComponent:@"updated_commit.txt"];
+    FMMoveCommitNote(previous, [previous stringByAppendingPathComponent:@"macro"], marker);
+    NSString *commit = FMReadCommit(marker);
     // Nothing to go back to when it's the same as what's installed.
     if ([version isEqualToString:instance.version ?: @""] && ((!commit && !instance.commit) || [commit isEqualToString:instance.commit])) return nil;
     return commit ? [NSString stringWithFormat:@"%@, commit %@", version, [commit substringToIndex:7]] : version;
@@ -873,8 +904,12 @@ static BOOL FMSnapshot(FMInstance *instance, NSString *folder) {
         [fm removeItemAtPath:current error:nil];
         return NO;
     }
-    [fm removeItemAtPath:FMCommitNote(instance) error:nil];
-    [fm copyItemAtPath:[previous stringByAppendingPathComponent:@"commit.txt"] toPath:FMCommitNote(instance) error:nil];
+    NSString *marker = [previous stringByAppendingPathComponent:@"updated_commit.txt"];
+    FMMoveCommitNote(previous, [previous stringByAppendingPathComponent:@"macro"], marker);
+    [fm removeItemAtPath:FMCommitMarker(instance.macroPath) error:nil];
+    [fm copyItemAtPath:marker toPath:FMCommitMarker(instance.macroPath) error:nil];
+    // A note that hasn't moved yet belongs to the version just replaced.
+    [fm removeItemAtPath:[instance.path stringByAppendingPathComponent:@"commit.txt"] error:nil];
     // The version it was on becomes the one to go back to.
     [fm removeItemAtPath:previous error:nil];
     [fm moveItemAtPath:current toPath:previous error:nil];
@@ -1422,17 +1457,20 @@ NSArray<NSString *> *FMRunLines(NSDictionary *run, BOOL runningNow) {
     BOOL keep = instance.version && (![tag isEqualToString:instance.version] || instance.commit);
     BOOL ok = [self installArchive:url named:tag message:[@"Downloading Fuzzy Macro " stringByAppendingString:tag]
                               into:instance keepPrevious:keep progress:progress error:error];
-    if (ok) [[NSFileManager defaultManager] removeItemAtPath:FMCommitNote(instance) error:nil];
+    if (ok) {
+        [[NSFileManager defaultManager] removeItemAtPath:FMCommitMarker(instance.macroPath) error:nil];
+        [[NSFileManager defaultManager] removeItemAtPath:[instance.path stringByAppendingPathComponent:@"commit.txt"] error:nil];
+    }
     return ok;
 }
 
 - (BOOL)installCommit:(NSString *)sha into:(FMInstance *)instance progress:(FMProgress)progress error:(NSError **)error {
     NSString *url = [NSString stringWithFormat:@"%@/archive/%@.zip", MacroRepo, sha];
-    BOOL keep = instance.version && ![instance.commit isEqualToString:sha];
+    BOOL keep = instance.version && !(instance.commit && [sha hasPrefix:instance.commit]);
     if (![self installArchive:url named:sha message:[@"Downloading Fuzzy Macro commit " stringByAppendingString:[sha substringToIndex:MIN(7, sha.length)]]
                          into:instance keepPrevious:keep progress:progress error:error]) return NO;
-    NSString *note = [NSString stringWithFormat:@"%@ %@", instance.version ?: @"", sha];
-    return [note writeToFile:FMCommitNote(instance) atomically:YES encoding:NSUTF8StringEncoding error:error];
+    [[NSFileManager defaultManager] removeItemAtPath:[instance.path stringByAppendingPathComponent:@"commit.txt"] error:nil];
+    return FMWriteCommit(sha, FMCommitMarker(instance.macroPath), error);
 }
 
 - (BOOL)installArchive:(NSString *)url named:(NSString *)name message:(NSString *)message into:(FMInstance *)instance

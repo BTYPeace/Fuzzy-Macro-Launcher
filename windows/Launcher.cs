@@ -119,22 +119,59 @@ namespace FuzzyMacroLauncher
             }
         }
 
-        public string CommitNotePath { get { return System.IO.Path.Combine(Path, "commit.txt"); } }
-
-        // The full id of the commit the files came from when they were installed from a commit, and
-        // null once the macro has updated itself or a release was installed over them. commit.txt holds the
-        // version the commit had and its id.
+        // The commit the files came from, or null. It's read from the macro's own record, which its window
+        // shows after the version and its updater writes and removes too.
         public string Commit
         {
             get
             {
-                try
-                {
-                    var parts = File.ReadAllText(CommitNotePath).Trim().Split(' ');
-                    return parts.Length == 2 && parts[0] == (Version ?? "") ? parts[1] : null;
-                }
-                catch (IOException) { return null; }
+                MoveCommitNote(Path, MacroPath, CommitMarker(MacroPath));
+                return ReadCommit(CommitMarker(MacroPath));
             }
+        }
+
+        public static string CommitMarker(string macro) { return System.IO.Path.Combine(macro, "src", "webapp", "updated_commit.txt"); }
+
+        static string ReadTrimmed(string path)
+        {
+            try { return File.ReadAllText(path).Trim(); }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+        }
+
+        // A commit marker's id, or null when the file doesn't hold one.
+        public static string ReadCommit(string marker)
+        {
+            var text = ReadTrimmed(marker);
+            return text != null && Regex.IsMatch(text, "^[0-9a-fA-F]{7,40}$") ? text : null;
+        }
+
+        public static void WriteCommit(string sha, string marker)
+        {
+            File.WriteAllText(marker, sha.Substring(0, Math.Min(7, sha.Length)));
+        }
+
+        // Earlier launchers kept the commit in their own commit.txt, as "version id". It moves into the marker,
+        // unless the macro has changed version since or has written the marker more recently.
+        public static void MoveCommitNote(string folder, string macro, string marker)
+        {
+            var note = System.IO.Path.Combine(folder, "commit.txt");
+            var text = ReadTrimmed(note);
+            var version = ReadTrimmed(System.IO.Path.Combine(macro, "src", "webapp", "version.txt"));
+            // Without the macro's files there's nothing to compare against yet.
+            if (text == null || version == null) return;
+            var parts = text.Split(' ');
+            try
+            {
+                if (parts.Length == 2 && parts[0] == version
+                    && (!File.Exists(marker) || File.GetLastWriteTimeUtc(marker) < File.GetLastWriteTimeUtc(note)))
+                {
+                    WriteCommit(parts[1], marker);
+                }
+                File.Delete(note);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
     }
 
@@ -1044,7 +1081,7 @@ namespace FuzzyMacroLauncher
             return Path.Combine(instance.Path, "previous");
         }
 
-        // Copies the files the instance's version shipped, not the user's, into folder\macro, with its commit note.
+        // Copies the files the instance's version shipped, not the user's, into folder\macro, with its commit.
         static bool Snapshot(Instance instance, string folder)
         {
             DeleteFolder(folder);
@@ -1070,7 +1107,8 @@ namespace FuzzyMacroLauncher
                     DeleteFolder(folder);
                     return false;
                 }
-                if (File.Exists(instance.CommitNotePath)) File.Copy(instance.CommitNotePath, Path.Combine(folder, "commit.txt"), true);
+                var commit = instance.Commit;
+                if (commit != null) Instance.WriteCommit(commit, Path.Combine(folder, "updated_commit.txt"));
                 return true;
             }
             catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
@@ -1101,17 +1139,17 @@ namespace FuzzyMacroLauncher
         public string PreviousVersionOf(Instance instance)
         {
             var previous = PreviousPath(instance);
-            string version, note = "";
+            string version;
             try
             {
                 version = File.ReadAllText(Path.Combine(previous, "macro", "src", "webapp", "version.txt")).Trim();
-                if (File.Exists(Path.Combine(previous, "commit.txt"))) note = File.ReadAllText(Path.Combine(previous, "commit.txt")).Trim();
             }
             catch (IOException) { return null; }
             catch (UnauthorizedAccessException) { return null; }
             if (version.Length == 0) return null;
-            var parts = note.Split(' ');
-            var commit = parts.Length == 2 && parts[0] == version && parts[1].Length >= 7 ? parts[1] : null;
+            var marker = Path.Combine(previous, "updated_commit.txt");
+            Instance.MoveCommitNote(previous, Path.Combine(previous, "macro"), marker);
+            var commit = Instance.ReadCommit(marker);
             // Nothing to go back to when it's the same as what's installed.
             if (version == (instance.Version ?? "") && commit == instance.Commit) return null;
             return commit != null ? version + ", commit " + commit.Substring(0, 7) : version;
@@ -1137,8 +1175,12 @@ namespace FuzzyMacroLauncher
                 DeleteFolder(current);
                 throw;
             }
-            File.Delete(instance.CommitNotePath);
-            if (File.Exists(Path.Combine(previous, "commit.txt"))) File.Copy(Path.Combine(previous, "commit.txt"), instance.CommitNotePath);
+            var marker = Path.Combine(previous, "updated_commit.txt");
+            Instance.MoveCommitNote(previous, Path.Combine(previous, "macro"), marker);
+            File.Delete(Instance.CommitMarker(instance.MacroPath));
+            if (File.Exists(marker)) File.Copy(marker, Instance.CommitMarker(instance.MacroPath));
+            // A note that hasn't moved yet belongs to the version just replaced.
+            File.Delete(Path.Combine(instance.Path, "commit.txt"));
             // The version it was on becomes the one to go back to.
             DeleteFolder(previous);
             Directory.Move(current, previous);
@@ -1665,15 +1707,18 @@ namespace FuzzyMacroLauncher
             var version = instance.Version;
             bool keep = version != null && (tag != version || instance.Commit != null);
             InstallArchive(MacroRepo + "/archive/refs/tags/" + tag + ".zip", tag, "Downloading Fuzzy Macro " + tag, instance, keep, progress);
-            File.Delete(instance.CommitNotePath);
+            File.Delete(Instance.CommitMarker(instance.MacroPath));
+            File.Delete(Path.Combine(instance.Path, "commit.txt"));
         }
 
         // Installs the way InstallRelease does, from a commit. The instance remembers it for Repair.
         public void InstallCommit(string sha, Instance instance, Progress progress)
         {
-            bool keep = instance.Version != null && instance.Commit != sha;
+            var commit = instance.Commit;
+            bool keep = instance.Version != null && !(commit != null && sha.StartsWith(commit, StringComparison.OrdinalIgnoreCase));
             InstallArchive(MacroRepo + "/archive/" + sha + ".zip", sha, "Downloading Fuzzy Macro commit " + sha.Substring(0, 7), instance, keep, progress);
-            File.WriteAllText(instance.CommitNotePath, (instance.Version ?? "") + " " + sha);
+            File.Delete(Path.Combine(instance.Path, "commit.txt"));
+            Instance.WriteCommit(sha, Instance.CommitMarker(instance.MacroPath));
         }
 
         // The macro's branches, main first.

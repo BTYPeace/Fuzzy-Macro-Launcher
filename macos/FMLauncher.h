@@ -21,8 +21,8 @@ typedef void (^FMProgress)(double fraction, NSString *message);
 @property BOOL scheduleUpdate;
 // Read from the macro's files each time, since the macro can update itself. nil when missing.
 - (NSString *)version;
-// The full id of the commit the files came from when they were installed from a commit, and nil
-// once the macro has updated itself or a release was installed over them.
+// The short id of the commit the files came from, or nil. It's read from the macro's own record, which
+// its window shows after the version and its updater writes and removes too.
 - (NSString *)commit;
 // Writes the name, folder and update channel to instance.json.
 - (void)save;
