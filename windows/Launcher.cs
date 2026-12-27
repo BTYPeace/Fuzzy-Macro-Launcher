@@ -1707,7 +1707,9 @@ namespace FuzzyMacroLauncher
             // Repair puts the same version back, which isn't a version to go back to.
             var version = instance.Version;
             bool keep = version != null && (tag != version || instance.Commit != null);
-            InstallArchive(MacroRepo + "/archive/refs/tags/" + tag + ".zip", tag, "Downloading Fuzzy Macro " + tag, instance, keep, progress);
+            // The zip built for the release, which the macro's updater downloads too. Older releases have none.
+            InstallArchive(MacroRepo + "/releases/download/" + tag + "/Fuzzy-Macro-" + tag + ".zip",
+                MacroRepo + "/archive/refs/tags/" + tag + ".zip", tag, "Downloading Fuzzy Macro " + tag, instance, keep, progress);
             File.Delete(Instance.CommitMarker(instance.MacroPath));
             File.Delete(Path.Combine(instance.Path, "commit.txt"));
         }
@@ -1717,7 +1719,7 @@ namespace FuzzyMacroLauncher
         {
             var commit = instance.Commit;
             bool keep = instance.Version != null && !(commit != null && sha.StartsWith(commit, StringComparison.OrdinalIgnoreCase));
-            InstallArchive(MacroRepo + "/archive/" + sha + ".zip", sha, "Downloading Fuzzy Macro commit " + sha.Substring(0, 7), instance, keep, progress);
+            InstallArchive(MacroRepo + "/archive/" + sha + ".zip", null, sha, "Downloading Fuzzy Macro commit " + sha.Substring(0, 7), instance, keep, progress);
             File.Delete(Path.Combine(instance.Path, "commit.txt"));
             Instance.WriteCommit(sha, Instance.CommitMarker(instance.MacroPath));
         }
@@ -1761,10 +1763,11 @@ namespace FuzzyMacroLauncher
             return commits;
         }
 
-        void InstallArchive(string url, string name, string message, Instance instance, bool keepPrevious, Progress progress)
+        void InstallArchive(string url, string fallback, string name, string message, Instance instance, bool keepPrevious, Progress progress)
         {
             var zip = Path.Combine(Downloads, name + ".zip");
-            Download(url, zip, message, progress);
+            try { Download(url, zip, message, progress); }
+            catch (LauncherException) when (fallback != null) { Download(fallback, zip, message, progress); }
             progress(-1, "Installing files");
             var unpacked = Path.Combine(Downloads, Guid.NewGuid().ToString("N"));
             try
@@ -1793,11 +1796,77 @@ namespace FuzzyMacroLauncher
             return relative.StartsWith("settings/profiles/") || relative.StartsWith("settings/patterns/");
         }
 
+        // A .fuzzignore line, which follows .gitignore's rules, as a regex over a path inside the macro.
+        static Regex IgnorePattern(string glob)
+        {
+            var anchored = glob.Contains("/");
+            if (glob.StartsWith("/")) glob = glob.Substring(1);
+            var regex = new StringBuilder(anchored ? "^" : "(?:^|/)");
+            for (var i = 0; i < glob.Length; i++)
+            {
+                var c = glob[i];
+                var end = c == '[' && i + 2 < glob.Length ? glob.IndexOf(']', i + 2) : -1;
+                if (string.CompareOrdinal(glob, i, "**/", 0, 3) == 0) { regex.Append("(?:.*/)?"); i += 2; }
+                else if (string.CompareOrdinal(glob, i, "**", 0, 2) == 0) { regex.Append(".*"); i += 1; }
+                else if (c == '*') regex.Append("[^/]*");
+                else if (c == '?') regex.Append("[^/]");
+                else if (end >= 0)
+                {
+                    var set = glob.Substring(i + 1, end - i - 1);
+                    if (set.StartsWith("!")) set = "^" + set.Substring(1);
+                    regex.Append('[').Append(set).Append(']');
+                    i = end;
+                }
+                else
+                {
+                    if (c == '\\' && i + 1 < glob.Length) c = glob[++i];
+                    regex.Append(Regex.Escape(c.ToString()));
+                }
+            }
+            return new Regex(regex.Append('$').ToString());
+        }
+
+        // The files a release ships: all but those its .fuzzignore lists. GitHub's source archives hold every
+        // tracked file, so the launcher leaves them out the way the macro's release build does.
+        static List<string> ReleaseFiles(string source)
+        {
+            var ignore = Path.Combine(source, ".fuzzignore");
+            var rules = new List<Tuple<Regex, bool, bool>>();
+            foreach (var raw in File.Exists(ignore) ? File.ReadAllLines(ignore) : new string[0])
+            {
+                var line = raw.Trim();
+                if (line.Length == 0 || line.StartsWith("#")) continue;
+                var keep = line.StartsWith("!");
+                if (keep) line = line.Substring(1);
+                var folderOnly = line.EndsWith("/");
+                if (folderOnly) line = line.Substring(0, line.Length - 1);
+                try { rules.Add(Tuple.Create(IgnorePattern(line), keep, folderOnly)); }
+                catch (ArgumentException) { }
+            }
+            return ListFiles(source).Where(file =>
+            {
+                // Each folder on the way, then the file. As in git, nothing inside a left-out folder comes back.
+                var parts = file.Split('/');
+                for (var depth = 1; depth <= parts.Length; depth++)
+                {
+                    var path = string.Join("/", parts, 0, depth);
+                    var ignored = false;
+                    foreach (var rule in rules)
+                    {
+                        if (rule.Item3 && depth == parts.Length) continue;
+                        if (rule.Item1.IsMatch(path)) ignored = !rule.Item2;
+                    }
+                    if (ignored) return false;
+                }
+                return true;
+            }).ToList();
+        }
+
         static void CopyRelease(string source, Instance instance)
         {
             var macro = instance.MacroPath;
             var shippedPath = Path.Combine(instance.Path, "shipped.txt");
-            var files = ListFiles(source);
+            var files = ReleaseFiles(source);
             var removed = new HashSet<string>(File.Exists(shippedPath) ? File.ReadAllLines(shippedPath) : new string[0]);
             removed.ExceptWith(files);
             foreach (var relative in removed)
