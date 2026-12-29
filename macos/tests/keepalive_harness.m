@@ -126,6 +126,23 @@ int main(int argc, const char *argv[]) {
         check([keep turnOnForFolder:@"Fuzzy Macro" macroPath:macro error:&error], @"turn on again", error.localizedDescription);
         check([calls(work) componentsSeparatedByString:@"\n"].count == 3, @"turning on again unloads and loads once more", calls(work));
 
+        setenv("STUB_FAIL_BOOTOUT", "1", 1);
+        setenv("STUB_LIST", "321\t0\tcom.fuzzymacro.keepalive.Fuzzy_20Macro\n-\t1\tcom.fuzzymacro.keepalive.Idle", 1);
+        NSDictionary *jobs = [keep runningJobs];
+        check([jobs[@"com.fuzzymacro.keepalive.Fuzzy_20Macro"] isEqual:@321] && [jobs[@"com.fuzzymacro.keepalive.Idle"] isEqual:@0],
+              @"distinguishes running and idle jobs", jobs.description);
+        check(![keep turnOffForFolder:@"Fuzzy Macro" error:&error] && [keep isOnForFolder:@"Fuzzy Macro"] &&
+              [error.localizedDescription containsString:@"Unload refused"], @"failed unload retains setting", error.localizedDescription);
+        setenv("STUB_FAIL_LIST", "1", 1);
+        check(![keep turnOffForFolder:@"Fuzzy Macro" error:&error] && [keep isOnForFolder:@"Fuzzy Macro"], @"unknown job state retains setting", nil);
+        unsetenv("STUB_FAIL_LIST");
+        unsetenv("STUB_LIST");
+        check([keep turnOffForFolder:@"Fuzzy Macro" error:&error] && ![keep isOnForFolder:@"Fuzzy Macro"], @"already unloaded can be disabled", nil);
+        unsetenv("STUB_FAIL_BOOTOUT");
+        check([keep turnOnForFolder:@"Fuzzy Macro" macroPath:macro error:&error] && [keep unloadFolder:@"Fuzzy Macro" error:&error]
+              && [keep isOnForFolder:@"Fuzzy Macro"], @"close preserves the next login", nil);
+        error = nil;
+
         // Off: the job is unloaded and its file removed. The log stays.
         clearCalls(work);
         check([keep turnOffForFolder:@"Fuzzy Macro" error:&error], @"turn off", error.localizedDescription);

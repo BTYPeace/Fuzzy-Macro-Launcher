@@ -20,6 +20,8 @@
 // What the agent's file holds for the macro in macroPath.
 + (NSDictionary *)jobForFolder:(NSString *)folder macroPath:(NSString *)macroPath home:(NSString *)home;
 
+- (NSDictionary<NSString *, NSNumber *> *)runningJobs;
+- (BOOL)unloadFolder:(NSString *)folder error:(NSError **)error;
 - (BOOL)isOnForFolder:(NSString *)folder;
 // Writes the agent's file, then unloads the job that was there and loads the new one, which starts the macro.
 // When the file can't be written nothing else changes. When launchd won't load it, the file is removed again.

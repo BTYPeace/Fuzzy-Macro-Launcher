@@ -812,9 +812,19 @@ namespace FuzzyMacroLauncher
         }
 
         // Whether Windows starts the instance's macro at sign-in, which is whether its task exists.
-        public bool KeepsRunning(Instance instance)
+        public bool? KeepsRunning(Instance instance)
         {
-            return RunSchtasks("/Query /TN \"" + KeepRunningName(instance.Folder) + "\"");
+            try
+            {
+                dynamic service = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service", true));
+                service.Connect();
+                dynamic root = service.GetFolder(@"\");
+                string name = KeepRunningName(instance.Folder);
+                try { return root.GetTask(name) != null; }
+                catch (FileNotFoundException) { return false; }
+                catch (System.Runtime.InteropServices.COMException e) when (e.HResult == unchecked((int)0x80070002)) { return false; }
+            }
+            catch (Exception) { return null; }
         }
 
         // Throws a LauncherException when Windows wouldn't schedule or remove the task.
@@ -823,7 +833,10 @@ namespace FuzzyMacroLauncher
             var task = "/TN \"" + KeepRunningName(instance.Folder) + "\"";
             if (!on)
             {
-                if (!KeepsRunning(instance)) return;
+                bool? scheduled = KeepsRunning(instance);
+                if (!scheduled.HasValue)
+                    throw new LauncherException("Windows couldn’t check Keep Running. Check Task Scheduler and try again.");
+                if (!scheduled.Value) return;
                 // Ended first, since deleting a task may leave the macro it started running.
                 RunSchtasks("/End " + task);
                 if (RunSchtasks("/Delete " + task + " /F")) return;

@@ -113,7 +113,7 @@ static const NSUInteger FMKeepAliveDigestDigits = 8;
     task.arguments = arguments;
     NSPipe *pipe = [NSPipe pipe];
     task.standardError = pipe;
-    task.standardOutput = [NSFileHandle fileHandleWithNullDevice];
+    task.standardOutput = pipe;
     @try {
         [task launch];
     } @catch (NSException *exception) {
@@ -123,8 +123,28 @@ static const NSUInteger FMKeepAliveDigestDigits = 8;
     NSString *text = [[[NSString alloc] initWithData:[pipe.fileHandleForReading readDataToEndOfFile] encoding:NSUTF8StringEncoding]
                       stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     [task waitUntilExit];
-    if (task.terminationStatus == 0) return YES;
     if (complaint) *complaint = text;
+    return task.terminationStatus == 0;
+}
+
+// launchctl list has one tab-separated row per loaded job. A dash in the PID column means idle.
+- (NSDictionary<NSString *, NSNumber *> *)runningJobs {
+    NSString *output = nil;
+    if (![self run:@[@"list"] complaint:&output] || ![output hasPrefix:@"PID\tStatus\tLabel"]) return nil;
+    NSMutableDictionary *jobs = [NSMutableDictionary dictionary];
+    for (NSString *line in [output componentsSeparatedByString:@"\n"]) {
+        NSArray<NSString *> *fields = [line componentsSeparatedByString:@"\t"];
+        if (fields.count == 3 && [fields[2] hasPrefix:FMKeepAlivePrefix]) jobs[fields[2]] = @(fields[0].intValue);
+    }
+    return jobs;
+}
+
+- (BOOL)unloadFolder:(NSString *)folder error:(NSError **)error {
+    NSString *complaint = nil;
+    if ([self run:@[@"bootout", [[self class] targetForFolder:folder]] complaint:&complaint]) return YES;
+    NSDictionary *jobs = [self runningJobs];
+    if (jobs && !jobs[[[self class] labelForFolder:folder]]) return YES;
+    if (error) *error = FMError([NSString stringWithFormat:@"Could not unload the Keep Running job for %@. %@", folder, complaint ?: @""]);
     return NO;
 }
 
@@ -166,7 +186,7 @@ static const NSUInteger FMKeepAliveDigestDigits = 8;
 - (BOOL)turnOffForFolder:(NSString *)folder error:(NSError **)error {
     NSFileManager *fm = [NSFileManager defaultManager];
     // A job launchd has booted out is never restarted, so unloading it also ends the macro it started.
-    [self run:@[@"bootout", [[self class] targetForFolder:folder]] complaint:NULL];
+    if (![self unloadFolder:folder error:error]) return NO;
     NSString *plist = [[self class] plistPathForFolder:folder home:_home];
     return ![fm fileExistsAtPath:plist] || [fm removeItemAtPath:plist error:error];
 }

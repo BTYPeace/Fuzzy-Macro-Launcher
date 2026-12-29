@@ -242,12 +242,14 @@ namespace FuzzyMacroLauncher
                 if (!ready) { e.Cancel = true; return; }
                 // An instance for a copy the user already had only forgets it; the files stay.
                 deleteItem.Text = Selected.ExternalPath != null ? "Remove…" : "Delete…";
-                keepRunningItem.Checked = launcher.KeepsRunning(Selected);
+                bool? scheduled = launcher.KeepsRunning(Selected);
+                keepRunningItem.CheckState = !scheduled.HasValue ? CheckState.Indeterminate : scheduled.Value ? CheckState.Checked : CheckState.Unchecked;
                 var previous = launcher.PreviousVersionOf(Selected);
                 goBackItem.Visible = previous != null;
                 if (previous != null) goBackItem.Text = "Go Back to " + previous + "…";
                 foreach (ToolStripItem item in instanceMenu.Items)
                     if (item is ToolStripMenuItem) item.Enabled = !(item.Tag is bool) || !SelectedRuns;
+                keepRunningItem.Enabled = scheduled.HasValue;
             };
             // A click on an instance shows it, even the one already selected.
             list.MouseDown += (s, e) =>
@@ -2126,7 +2128,7 @@ namespace FuzzyMacroLauncher
         void KeepRunning()
         {
             var instance = Selected;
-            bool on = launcher.KeepsRunning(instance);
+            bool on = keepRunningItem.Checked;
             if (on)
             {
                 if (Dialogs.Choose(this, "Stop Keeping “" + instance.Name + "” Running?",

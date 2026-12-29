@@ -12,6 +12,16 @@ mkdir -p "$WORK/home" "$WORK/bin"
 cat > "$WORK/bin/launchctl" <<EOF
 #!/bin/bash
 echo "launchctl \$*" >> "$WORK/calls.log"
+if [ "\$1" = list ]; then
+    [ -z "\${STUB_FAIL_LIST:-}" ] || exit 1
+    printf 'PID\tStatus\tLabel\n'
+    [ -z "\${STUB_LIST:-}" ] || printf '%s\n' "\$STUB_LIST"
+    exit 0
+fi
+if [ "\$1" = bootout ] && [ -n "\${STUB_FAIL_BOOTOUT:-}" ]; then
+    echo "Unload refused" >&2
+    exit 5
+fi
 if [ "\$1" = bootstrap ] && [ -n "\${STUB_FAIL_BOOTSTRAP:-}" ]; then
     echo "Bootstrap failed: 5: Input/output error" >&2
     exit 3
