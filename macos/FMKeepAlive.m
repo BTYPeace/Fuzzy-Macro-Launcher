@@ -1,6 +1,5 @@
 #import "FMKeepAlive.h"
 #import "FMLauncher.h"
-#include <CommonCrypto/CommonDigest.h>
 #include <unistd.h>
 
 static NSString *const FMKeepAlivePrefix = @"com.fuzzymacro.keepalive.";
@@ -27,20 +26,24 @@ static const NSInteger FMKeepAliveThrottle = 60;
 }
 
 // The label ends a domain path, gui/<uid>/<label>, so it can't hold a slash, and launchd lists it, so it keeps
-// to letters, digits, "-", "." and "_". Two names that differ only in other characters would then read the
-// same, so a digest of the whole name is added to those.
+// to letters, digits, "-" and ".". Every other byte of the folder's name is written as "_" and two hex digits,
+// and "_" itself is written that way too, so each folder has one name and each name comes from one folder. The
+// same rule as the Windows launcher's, so both name a folder alike. The log file's name comes from it as well.
 + (NSString *)nameForFolder:(NSString *)folder {
-    static NSCharacterSet *unsafe;
+    static NSCharacterSet *plain;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        unsafe = [[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_"] invertedSet];
+        plain = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-"];
     });
-    if ([folder rangeOfCharacterFromSet:unsafe].location == NSNotFound) return folder;
+    if ([folder rangeOfCharacterFromSet:plain.invertedSet].location == NSNotFound) return folder;
     const char *bytes = folder.UTF8String;
-    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
-    CC_SHA256(bytes, (CC_LONG)strlen(bytes), digest);
-    return [NSString stringWithFormat:@"%@-%02x%02x%02x", [[folder componentsSeparatedByCharactersInSet:unsafe] componentsJoinedByString:@"-"],
-            digest[0], digest[1], digest[2]];
+    NSMutableString *name = [NSMutableString string];
+    for (NSUInteger i = 0; bytes[i]; i++) {
+        unsigned char byte = (unsigned char)bytes[i];
+        if ([plain characterIsMember:byte]) [name appendFormat:@"%C", (unichar)byte];
+        else [name appendFormat:@"_%02x", byte];
+    }
+    return name;
 }
 
 + (NSString *)labelForFolder:(NSString *)folder {

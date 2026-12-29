@@ -769,15 +769,31 @@ namespace FuzzyMacroLauncher
         // the macro isn't started again after it stops with an error.
         const string KeepRunningPrefix = "Fuzzy Macro Launcher - Keep Running - ";
 
-        // The task's name, from the instance's folder name. Two names that differ only in characters outside
-        // letters, digits, "-", "." and "_" would read the same, so a digest of the whole name is added to those.
+        // The task's name, from this account and the instance's folder name. Tasks are one list for the whole
+        // computer while instance folders are each account's own, so without the account two accounts with a
+        // folder of the same name would share a task. Its security identifier is shortened to a digest, and the
+        // folder's name is encoded by the same rule as the Mac launcher's, so both name a folder alike.
         public static string KeepRunningName(string folder)
         {
-            var safe = Regex.Replace(folder, "[^A-Za-z0-9._-]", "-");
-            if (safe == folder) return KeepRunningPrefix + folder;
+            string sid;
+            using (var identity = WindowsIdentity.GetCurrent()) sid = identity.User.Value;
             byte[] digest;
-            using (var sha = SHA256.Create()) digest = sha.ComputeHash(Encoding.UTF8.GetBytes(folder));
-            return KeepRunningPrefix + safe + "-" + digest[0].ToString("x2") + digest[1].ToString("x2") + digest[2].ToString("x2");
+            using (var sha = SHA256.Create()) digest = sha.ComputeHash(Encoding.UTF8.GetBytes(sid));
+            return KeepRunningPrefix + digest[0].ToString("x2") + digest[1].ToString("x2") + digest[2].ToString("x2") + " - " + KeepRunningFolderName(folder);
+        }
+
+        // The folder's name with every byte outside letters, digits, "-" and "." written as "_" and two hex digits,
+        // and "_" itself written that way, so each folder has one name and each name comes from one folder.
+        static string KeepRunningFolderName(string folder)
+        {
+            var name = new StringBuilder();
+            foreach (byte b in Encoding.UTF8.GetBytes(folder))
+            {
+                bool plain = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '-';
+                if (plain) name.Append((char)b);
+                else name.Append('_').Append(b.ToString("x2"));
+            }
+            return name.ToString();
         }
 
         // Whether Windows starts the instance's macro at sign-in, which is whether its task exists.
@@ -805,7 +821,7 @@ namespace FuzzyMacroLauncher
             // launcher that isn't running as administrator, and the script then asks at sign-in as it does when
             // double-clicked.
             if (CreateKeepRunningTask(task, script, instance.MacroPath, "HighestAvailable", out complaint)
-                || CreateKeepRunningTask(task, script, instance.MacroPath, "LeastAvailable", out complaint)) return;
+                || CreateKeepRunningTask(task, script, instance.MacroPath, "LeastPrivilege", out complaint)) return;
             throw new LauncherException("Windows couldn't schedule the task that starts “" + instance.Name + "” at sign-in. " + complaint);
         }
 

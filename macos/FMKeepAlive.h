@@ -11,6 +11,7 @@
 - (instancetype)initWithHome:(NSString *)home launchctl:(NSString *)launchctl;
 
 // The job's name, from the instance's folder name.
++ (NSString *)nameForFolder:(NSString *)folder;
 + (NSString *)labelForFolder:(NSString *)folder;
 // Where the agent's file goes, in ~/Library/LaunchAgents.
 + (NSString *)plistPathForFolder:(NSString *)folder home:(NSString *)home;

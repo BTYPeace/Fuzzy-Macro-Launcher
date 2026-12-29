@@ -48,11 +48,22 @@ int main(int argc, const char *argv[]) {
         NSSet *distinct = [NSSet setWithArray:@[[FMKeepAlive labelForFolder:@"a&b"], [FMKeepAlive labelForFolder:@"a*b"], [FMKeepAlive labelForFolder:@"a?b"], [FMKeepAlive labelForFolder:@"a-b"]]];
         check(distinct.count == 4, @"labels for names that differ only in unsafe characters are distinct", nil);
         check([[FMKeepAlive labelForFolder:@"a&b"] isEqualToString:[FMKeepAlive labelForFolder:@"a&b"]], @"label is the same each time", nil);
+        // A folder's name and the name made from another folder's never read the same, whichever characters the
+        // folder holds, and "_" and a byte written as "_" plus hex digits are kept apart too.
+        check([[FMKeepAlive nameForFolder:@"Fuzzy Macro"] isEqualToString:@"Fuzzy_20Macro"], @"name for a folder with a space", [FMKeepAlive nameForFolder:@"Fuzzy Macro"]);
+        check([[FMKeepAlive nameForFolder:@"Fuzzy_20Macro"] isEqualToString:@"Fuzzy_5f20Macro"], @"a folder named like another's encoded name is encoded in turn", [FMKeepAlive nameForFolder:@"Fuzzy_20Macro"]);
+        check([[FMKeepAlive nameForFolder:@"日本語"] isEqualToString:@"_e6_97_a5_e6_9c_ac_e8_aa_9e"], @"name for a folder outside ASCII", [FMKeepAlive nameForFolder:@"日本語"]);
+        NSArray *folders = @[@"Fuzzy Macro", @"Fuzzy-Macro-dd73db", @"Fuzzy-Macro", @"Fuzzy_20Macro", @"Fuzzy Macro ", @"fuzzy macro", @"Main", @"Main ", @"Fuzzy & Macro", @"日本語"];
+        NSMutableSet *names = [NSMutableSet set];
+        for (NSString *one in folders) [names addObject:[FMKeepAlive nameForFolder:one]];
+        check(names.count == folders.count, @"ten folder names give ten job names", names.description);
+        check([[FMKeepAlive logPathForFolder:@"Fuzzy Macro" home:home] isEqualToString:[home stringByAppendingPathComponent:@"Library/Logs/FuzzyMacro/keepalive-Fuzzy_20Macro.log"]],
+              @"the log's name comes from the same encoding", [FMKeepAlive logPathForFolder:@"Fuzzy Macro" home:home]);
 
         // The job for an instance whose path has spaces.
         NSString *macro = [work stringByAppendingPathComponent:@"instances/Fuzzy Macro/macro"];
         NSDictionary *job = [FMKeepAlive jobForFolder:@"Fuzzy Macro" macroPath:macro home:home];
-        NSString *log = [home stringByAppendingPathComponent:@"Library/Logs/FuzzyMacro/keepalive-Fuzzy-Macro-dd73db.log"];
+        NSString *log = [home stringByAppendingPathComponent:@"Library/Logs/FuzzyMacro/keepalive-Fuzzy_20Macro.log"];
         NSDictionary *expected = @{@"Label": [FMKeepAlive labelForFolder:@"Fuzzy Macro"],
                                    @"ProgramArguments": @[@"/bin/bash", [macro stringByAppendingPathComponent:@"run_macro.command"]],
                                    @"EnvironmentVariables": @{@"PATH": @"/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"},
