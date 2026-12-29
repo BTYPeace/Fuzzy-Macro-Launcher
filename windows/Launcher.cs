@@ -829,6 +829,11 @@ namespace FuzzyMacroLauncher
                 if (RunSchtasks("/Delete " + task + " /F")) return;
                 throw new LauncherException("Windows couldn't remove the task that keeps “" + instance.Name + "” running. Remove it in Task Scheduler.");
             }
+            // Task Scheduler replaces "%...%" in the task's command and working folder with the value of an
+            // environment variable, so for a path with a "%" in it, a folder named "%TEMP%" say, the task would
+            // start something other than this instance's script. Any "%" is refused, before anything is made.
+            if (instance.MacroPath.IndexOf('%') >= 0)
+                throw new LauncherException("Windows can't keep a macro running from a path containing “%”, because Task Scheduler reads it as an environment variable and would start something else. Add it again from a folder whose full path has no “%”, then try again.");
             var script = Path.Combine(instance.MacroPath, "run_macro.bat");
             if (!File.Exists(script)) throw new LauncherException("This instance has no Fuzzy Macro installed yet. Install one before keeping it running.");
             string complaint;
