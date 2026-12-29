@@ -827,6 +827,15 @@ namespace FuzzyMacroLauncher
             catch (Exception) { return null; }
         }
 
+        void RequireKeepRunningOff(Instance instance)
+        {
+            bool? scheduled = KeepsRunning(instance);
+            if (!scheduled.HasValue)
+                throw new LauncherException("Windows couldn’t check Keep Running. Check Task Scheduler and try again.");
+            if (scheduled.Value)
+                throw new LauncherException("Turn off Keep Running for “" + instance.Name + "” before changing its files or repairing the shared environment.");
+        }
+
         // Throws a LauncherException when Windows wouldn't schedule or remove the task.
         public void SetKeepsRunning(Instance instance, bool on)
         {
@@ -1313,6 +1322,7 @@ namespace FuzzyMacroLauncher
         // Puts the kept version back, keeping the current one in its place. The user's profiles and patterns stay.
         public void GoBack(Instance instance, Progress progress)
         {
+            RequireKeepRunningOff(instance);
             var previous = PreviousPath(instance);
             var current = previous + ".new";
             progress(-1, "Keeping the current version");
@@ -1919,6 +1929,8 @@ namespace FuzzyMacroLauncher
 
         void InstallArchive(string url, string fallback, string name, string message, Instance instance, bool keepPrevious, Progress progress)
         {
+            if (Directory.Exists(instance.MacroPath) && Directory.EnumerateFileSystemEntries(instance.MacroPath).Any())
+                RequireKeepRunningOff(instance);
             var zip = Path.Combine(Downloads, name + ".zip");
             try { Download(url, zip, message, progress); }
             catch (LauncherException) when (fallback != null) { Download(fallback, zip, message, progress); }
@@ -2067,7 +2079,11 @@ namespace FuzzyMacroLauncher
             const string broken = "The Python environment in your user folder (fuzzy-macro-env) doesn't work. Repair replaces it.";
 
             var python = Path.Combine(EnvironmentPath, "Scripts", "python.exe");
-            if (replaceEnvironment && Directory.Exists(EnvironmentPath)) RecycleFolder(EnvironmentPath);
+            if (replaceEnvironment)
+            {
+                foreach (var other in Instances()) RequireKeepRunningOff(other);
+                if (Directory.Exists(EnvironmentPath)) RecycleFolder(EnvironmentPath);
+            }
             if (!Directory.Exists(EnvironmentPath))
             {
                 var runtime = (Dictionary<string, object>)platform["runtime"];

@@ -573,6 +573,7 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
         if (instance && birth && FMStartTime(pid) == birth) {
             _task = [NSTask new]; // Identity token only. The child belongs to the previous Launcher.
             _recoveredPID = pid;
+            [self trackUsageFor:instance];
             _birth = birth;
             _runningFolder = instance.folder;
             _stateFile = [instance.path stringByAppendingPathComponent:@"run_state"];
@@ -613,6 +614,8 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
                 if (!birth) continue;
                 self->_task = [NSTask new];
                 self->_agentOwned = YES;
+                [instance beginRun:@"keepRunning" agentBirth:birth];
+                [self trackUsageFor:instance];
                 self->_recoveredPID = pid;
                 self->_birth = birth;
                 self->_runningFolder = instance.folder;
@@ -1371,14 +1374,13 @@ static BOOL FMIsCommitHash(NSString *text) {
     _birth = FMStartTime(task.processIdentifier);
     [NSUserDefaults.standardUserDefaults setObject:@{@"pid":@(task.processIdentifier), @"birth":@(_birth), @"folder":instance.folder} forKey:@"macroProcess"];
     _runningFolder = instance.folder;
-    [instance beginRun:_startReason];
+    [instance beginRun:_startReason agentBirth:0];
     _startReason = nil;
     _opened = NO;
     _notice = nil;
     _macroState = -1;
     _usage = nil;
-    if (![_usageFolder isEqualToString:instance.folder]) [_usageRows removeAllObjects];
-    _usageFolder = instance.folder;
+    [self trackUsageFor:instance];
     [self reloadSelecting:instance.folder];
 }
 
@@ -2312,6 +2314,12 @@ static BOOL FMIsCommitHash(NSString *text) {
     if (told.count == before) return;
     settings[@"notified"] = told;
     [_launcher saveSettings:settings];
+}
+
+- (void)trackUsageFor:(FMInstance *)instance {
+    if (![_usageFolder isEqualToString:instance.folder]) [_usageRows removeAllObjects];
+    _usageFolder = instance.folder;
+    _usageCheckedAt = nil;
 }
 
 // Measures the running macro every 2 seconds, keeping the last hour.

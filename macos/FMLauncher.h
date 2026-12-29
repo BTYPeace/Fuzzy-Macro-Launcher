@@ -31,10 +31,10 @@ NSError *FMError(NSString *message);
 // Writes the name, folder and update channel to instance.json.
 - (void)save;
 // Each time the macro runs, oldest first, from history.json in the instance's folder. A run has start and end
-// as seconds since 1970, the version, why it started (you, schedule, restart, link) and how it ended (closed,
+// as seconds since 1970, the version, why it started (you, schedule, restart, link, keepRunning) and how it ended (closed,
 // schedule, error, exited). A run without an end is running now, or the launcher closed while it ran.
 - (NSArray<NSDictionary *> *)runs;
-- (void)beginRun:(NSString *)reason;
+- (void)beginRun:(NSString *)reason agentBirth:(unsigned long long)birth;
 - (void)endRun:(NSString *)result;
 @end
 

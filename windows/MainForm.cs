@@ -217,6 +217,7 @@ namespace FuzzyMacroLauncher
             AddMenuItem("Health Check…", HealthCheck, false);
             AddMenuItem("Run History…", RunHistory, false);
             AddMenuItem("Schedule…", ScheduleInstance, false);
+            instanceMenu.ShowCheckMargin = true;
             keepRunningItem.Text = "Keep Running";
             keepRunningItem.Click += (s, e) => KeepRunning();
             instanceMenu.Items.Add(keepRunningItem);
@@ -243,7 +244,8 @@ namespace FuzzyMacroLauncher
                 // An instance for a copy the user already had only forgets it; the files stay.
                 deleteItem.Text = Selected.ExternalPath != null ? "Remove…" : "Delete…";
                 bool? scheduled = launcher.KeepsRunning(Selected);
-                keepRunningItem.CheckState = !scheduled.HasValue ? CheckState.Indeterminate : scheduled.Value ? CheckState.Checked : CheckState.Unchecked;
+                keepRunningItem.Checked = scheduled == true;
+                keepRunningItem.Text = scheduled.HasValue ? "Keep Running" : "Keep Running (unavailable)";
                 var previous = launcher.PreviousVersionOf(Selected);
                 goBackItem.Visible = previous != null;
                 if (previous != null) goBackItem.Text = "Go Back to " + previous + "…";
