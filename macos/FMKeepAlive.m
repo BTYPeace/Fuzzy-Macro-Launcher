@@ -1,5 +1,6 @@
 #import "FMKeepAlive.h"
 #import "FMLauncher.h"
+#include <CommonCrypto/CommonDigest.h>
 #include <unistd.h>
 
 static NSString *const FMKeepAlivePrefix = @"com.fuzzymacro.keepalive.";
@@ -8,6 +9,12 @@ static NSString *const FMKeepAlivePrefix = @"com.fuzzymacro.keepalive.";
 static NSString *const FMKeepAlivePath = @"/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 // How long launchd waits before starting the job again, whatever made it exit.
 static const NSInteger FMKeepAliveThrottle = 60;
+// How long a job's name may be, so its file in ~/Library/LaunchAgents stays well under the file system's 255
+// characters and the Windows launcher's task name, built the same way, under Task Scheduler's 238, however long
+// the folder's name is. A longer one keeps its start and ends with a digest of the whole folder name instead.
+static const NSUInteger FMKeepAliveNameLimit = 60;
+// The digest's length in hex digits: 8, so two long names share one only by a chance of about 1 in 4 billion.
+static const NSUInteger FMKeepAliveDigestDigits = 8;
 
 @interface FMKeepAlive ()
 // The job's name as launchctl is told it: the user's session domain and the label.
@@ -35,14 +42,26 @@ static const NSInteger FMKeepAliveThrottle = 60;
     dispatch_once(&once, ^{
         plain = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-"];
     });
-    if ([folder rangeOfCharacterFromSet:plain.invertedSet].location == NSNotFound) return folder;
-    const char *bytes = folder.UTF8String;
-    NSMutableString *name = [NSMutableString string];
-    for (NSUInteger i = 0; bytes[i]; i++) {
-        unsigned char byte = (unsigned char)bytes[i];
-        if ([plain characterIsMember:byte]) [name appendFormat:@"%C", (unichar)byte];
-        else [name appendFormat:@"_%02x", byte];
+    NSString *encoded = folder;
+    if ([folder rangeOfCharacterFromSet:plain.invertedSet].location != NSNotFound) {
+        const char *bytes = folder.UTF8String;
+        NSMutableString *escaped = [NSMutableString string];
+        for (NSUInteger i = 0; bytes[i]; i++) {
+            unsigned char byte = (unsigned char)bytes[i];
+            if ([plain characterIsMember:byte]) [escaped appendFormat:@"%C", (unichar)byte];
+            else [escaped appendFormat:@"_%02x", byte];
+        }
+        encoded = escaped;
     }
+    if (encoded.length <= FMKeepAliveNameLimit) return encoded;
+    // The digest is of the folder's name, not of its start that is kept, so two long names that differ only at
+    // the end still get their own.
+    const char *bytes = folder.UTF8String;
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(bytes, (CC_LONG)strlen(bytes), digest);
+    NSMutableString *name = [[encoded substringToIndex:FMKeepAliveNameLimit - FMKeepAliveDigestDigits - 1] mutableCopy];
+    [name appendString:@"-"];
+    for (NSUInteger i = 0; i < FMKeepAliveDigestDigits / 2; i++) [name appendFormat:@"%02x", digest[i]];
     return name;
 }
 

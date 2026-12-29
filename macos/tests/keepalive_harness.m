@@ -21,6 +21,10 @@ static NSString *calls(NSString *work) {
     return [NSString stringWithContentsOfFile:[work stringByAppendingPathComponent:@"calls.log"] encoding:NSUTF8StringEncoding error:nil] ?: @"";
 }
 
+static NSString *repeat(NSString *part, NSUInteger times) {
+    return [@"" stringByPaddingToLength:part.length * times withString:part startingAtIndex:0];
+}
+
 static void clearCalls(NSString *work) {
     [[NSString stringWithFormat:@""] writeToFile:[work stringByAppendingPathComponent:@"calls.log"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
@@ -59,6 +63,19 @@ int main(int argc, const char *argv[]) {
         check(names.count == folders.count, @"ten folder names give ten job names", names.description);
         check([[FMKeepAlive logPathForFolder:@"Fuzzy Macro" home:home] isEqualToString:[home stringByAppendingPathComponent:@"Library/Logs/FuzzyMacro/keepalive-Fuzzy_20Macro.log"]],
               @"the log's name comes from the same encoding", [FMKeepAlive logPathForFolder:@"Fuzzy Macro" home:home]);
+        // A name over 60 characters keeps its first 51 and ends with 8 hex digits of a digest of the whole folder
+        // name, so the job's file stays short however long the folder's name is. "é" is two bytes, so six characters.
+        check([[FMKeepAlive nameForFolder:repeat(@"é", 10)] isEqualToString:repeat(@"_c3_a9", 10)], @"a name of exactly 60 characters is kept as it is", [FMKeepAlive nameForFolder:repeat(@"é", 10)]);
+        NSString *eleven = [FMKeepAlive nameForFolder:repeat(@"é", 11)], *twelve = [FMKeepAlive nameForFolder:repeat(@"é", 12)];
+        check([eleven isEqualToString:@"_c3_a9_c3_a9_c3_a9_c3_a9_c3_a9_c3_a9_c3_a9_c3_a9_c3-31de13a7"], @"a name of 66 characters is cut to 60 and ends in its digest", eleven);
+        check([twelve isEqualToString:@"_c3_a9_c3_a9_c3_a9_c3_a9_c3_a9_c3_a9_c3_a9_c3_a9_c3-ab9754c8"] && ![eleven isEqualToString:twelve],
+              @"two long names with the same start differ in their digest", twelve);
+        NSString *days = [FMKeepAlive nameForFolder:repeat(@"日", 25)];
+        NSString *jobFile = [[FMKeepAlive plistPathForFolder:repeat(@"日", 25) home:home] lastPathComponent];
+        check(days.length == 60 && [days hasPrefix:@"_e6_97_a5"] && [days hasSuffix:@"-039eabce"], @"25 CJK characters give a 60-character name", days);
+        check(jobFile.length == 91 && jobFile.length < 255, @"the job's file name for them is 91 characters, under the 255 limit", jobFile);
+        NSString *seventy = [FMKeepAlive nameForFolder:repeat(@"a", 70)];
+        check(seventy.length == 60 && [seventy hasSuffix:@"-6bd5e503"], @"a plain name over 60 characters is cut the same way", seventy);
 
         // The job for an instance whose path has spaces.
         NSString *macro = [work stringByAppendingPathComponent:@"instances/Fuzzy Macro/macro"];
