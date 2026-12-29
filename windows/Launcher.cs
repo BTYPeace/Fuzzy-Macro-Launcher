@@ -784,9 +784,10 @@ namespace FuzzyMacroLauncher
 
         // The folder's name with every byte outside letters, digits, "-" and "." written as "_" and two hex digits,
         // and "_" itself written that way, so each folder has one name and each name comes from one folder. A name
-        // longer than 60 characters keeps its first 51 and ends with 8 hex digits of a digest of the whole folder
-        // name, so the task's name stays under Task Scheduler's 238 characters, as the Mac's job file stays under
-        // the file system's 255. The same rule as the Mac launcher's, so both name a folder alike.
+        // longer than 60 characters is shortened to 61: its first 52 and 8 hex digits of a digest of the whole
+        // folder name, so the task's name stays under Task Scheduler's 238 characters, as the Mac's job file stays
+        // under the file system's 255. Being one character longer than any name kept as it is, a shortened name
+        // never reads like a folder's own name. The same rule as the Mac launcher's, so both name a folder alike.
         const int KeepRunningNameLimit = 60;
         const int KeepRunningDigestDigits = 8;
 
@@ -801,10 +802,11 @@ namespace FuzzyMacroLauncher
             }
             if (encoded.Length <= KeepRunningNameLimit) return encoded.ToString();
             // The digest is of the folder's name, not of the start that is kept, so two long names that differ only
-            // at the end still get their own.
+            // at the end still get their own. The name is KeepRunningNameLimit + 1 characters, longer than any name
+            // kept as it is, so a folder named exactly like it is shortened in turn and the two don't share a task.
             byte[] digest;
             using (var sha = SHA256.Create()) digest = sha.ComputeHash(Encoding.UTF8.GetBytes(folder));
-            var name = new StringBuilder(encoded.ToString(0, KeepRunningNameLimit - KeepRunningDigestDigits - 1), KeepRunningNameLimit).Append('-');
+            var name = new StringBuilder(encoded.ToString(0, KeepRunningNameLimit - KeepRunningDigestDigits), KeepRunningNameLimit + 1).Append('-');
             for (int i = 0; i < KeepRunningDigestDigits / 2; i++) name.Append(digest[i].ToString("x2"));
             return name.ToString();
         }

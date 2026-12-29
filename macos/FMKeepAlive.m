@@ -9,9 +9,10 @@ static NSString *const FMKeepAlivePrefix = @"com.fuzzymacro.keepalive.";
 static NSString *const FMKeepAlivePath = @"/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 // How long launchd waits before starting the job again, whatever made it exit.
 static const NSInteger FMKeepAliveThrottle = 60;
-// How long a job's name may be, so its file in ~/Library/LaunchAgents stays well under the file system's 255
-// characters and the Windows launcher's task name, built the same way, under Task Scheduler's 238, however long
-// the folder's name is. A longer one keeps its start and ends with a digest of the whole folder name instead.
+// How long a job's name may be when it is the folder's name as it is, so its file in ~/Library/LaunchAgents stays
+// well under the file system's 255 characters and the Windows launcher's task name, built the same way, under
+// Task Scheduler's 238, however long the folder's name is. A longer one is shortened to one character more than
+// this, a length no name kept as it is has.
 static const NSUInteger FMKeepAliveNameLimit = 60;
 // The digest's length in hex digits: 8, so two long names share one only by a chance of about 1 in 4 billion.
 static const NSUInteger FMKeepAliveDigestDigits = 8;
@@ -55,11 +56,12 @@ static const NSUInteger FMKeepAliveDigestDigits = 8;
     }
     if (encoded.length <= FMKeepAliveNameLimit) return encoded;
     // The digest is of the folder's name, not of its start that is kept, so two long names that differ only at
-    // the end still get their own.
+    // the end still get their own. The name is FMKeepAliveNameLimit + 1 characters, longer than any name kept as
+    // it is, so a folder named exactly like it is shortened in turn and the two don't share a job.
     const char *bytes = folder.UTF8String;
     unsigned char digest[CC_SHA256_DIGEST_LENGTH];
     CC_SHA256(bytes, (CC_LONG)strlen(bytes), digest);
-    NSMutableString *name = [[encoded substringToIndex:FMKeepAliveNameLimit - FMKeepAliveDigestDigits - 1] mutableCopy];
+    NSMutableString *name = [[encoded substringToIndex:FMKeepAliveNameLimit - FMKeepAliveDigestDigits] mutableCopy];
     [name appendString:@"-"];
     for (NSUInteger i = 0; i < FMKeepAliveDigestDigits / 2; i++) [name appendFormat:@"%02x", digest[i]];
     return name;
